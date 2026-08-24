@@ -1,0 +1,132 @@
+name: "Dokploy Deploy"
+description: >-
+  Trigger a Dokploy application or compose deployment — with connect timeouts,
+  retries with backoff, and optional wait-for-completion. Built for busy
+  Dokploy hosts where naive one-shot triggers time out.
+author: "Edward Tombre"
+branding:
+  icon: upload-cloud
+  color: blue
+
+inputs:
+  dokploy_url:
+    description: "Dokploy base URL, e.g. https://dokploy.example.com"
+    required: true
+  api_key:
+    description: "Dokploy API key (Settings → Profile → API/CLI)"
+    required: true
+  type:
+    description: "What to deploy: `application` or `compose`"
+    required: false
+    default: "application"
+  application_id:
+    description: "Dokploy application id (required when type=application)"
+    required: false
+    default: ""
+  compose_id:
+    description: "Dokploy compose id (required when type=compose)"
+    required: false
+    default: ""
+  max_attempts:
+    description: "Trigger attempts before failing (backoff: 15s, 30s, 45s, …)"
+    required: false
+    default: "5"
+  connect_timeout:
+    description: "Seconds allowed to establish each connection"
+    required: false
+    default: "15"
+  max_time:
+    description: "Seconds allowed per trigger attempt overall"
+    required: false
+    default: "120"
+  wait_for_deployment:
+    description: "Poll until the triggered deployment reaches done/error (`true`/`false`)"
+    required: false
+    default: "false"
+  check_interval:
+    description: "Seconds between status polls while waiting"
+    required: false
+    default: "5"
+  deployment_timeout:
+    description: "Max seconds to wait for the deployment to complete"
+    required: false
+    default: "600"
+
+outputs:
+  attempts:
+    description: "How many trigger attempts were needed"
+    value: ${{ steps.trigger.outputs.attempts }}
+  deployment_status:
+    description: "Final status when waiting: done | error | timeout (empty when not waiting)"
+    value: ${{ steps.wait.outputs.status }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve resource
+      id: resolve
+      shell: bash
+      env:
+        TYPE: ${{ inputs.type }}
+        APPLICATION_ID: ${{ inputs.application_id }}
+        COMPOSE_ID: ${{ inputs.compose_id }}
+      run: |
+        case "$TYPE" in
+          application) id="$APPLICATION_ID" ;;
+          compose)     id="$COMPOSE_ID" ;;
+          *) echo "::error::Invalid type '$TYPE' (must be 'application' or 'compose')"; exit 1 ;;
+        esac
+        if [ -z "$id" ]; then
+          echo "::error::${TYPE}_id is required when type=$TYPE"
+          exit 1
+        fi
+        echo "id=$id" >> "$GITHUB_OUTPUT"
+
+    # Snapshot the newest deployment BEFORE triggering, so the wait step never
+    # mistakes a previous (possibly still-running) deployment for the new one.
+    - name: Snapshot latest deployment
+      id: baseline
+      if: ${{ inputs.wait_for_deployment == 'true' }}
+      shell: bash
+      env:
+        DOKPLOY_URL: ${{ inputs.dokploy_url }}
+        DOKPLOY_API_KEY: ${{ inputs.api_key }}
+        RESOURCE_TYPE: ${{ inputs.type }}
+        RESOURCE_ID: ${{ steps.resolve.outputs.id }}
+      run: |
+        baseline=$(curl -s --connect-timeout 15 --max-time 30 \
+          --retry 3 --retry-all-errors \
+          -H 'accept: application/json' \
+          -H "x-api-key: $DOKPLOY_API_KEY" \
+          "${DOKPLOY_URL%/}/api/deployment.allByType?id=${RESOURCE_ID}&type=${RESOURCE_TYPE}" \
+          | jq -r 'if type == "array" and length > 0 then .[0].deploymentId else "" end' 2>/dev/null || echo "")
+        echo "deployment_id=$baseline" >> "$GITHUB_OUTPUT"
+        echo "Baseline deployment: ${baseline:-<none>}"
+
+    - name: Trigger deployment
+      id: trigger
+      shell: bash
+      env:
+        DOKPLOY_URL: ${{ inputs.dokploy_url }}
+        DOKPLOY_API_KEY: ${{ inputs.api_key }}
+        RESOURCE_TYPE: ${{ inputs.type }}
+        RESOURCE_ID: ${{ steps.resolve.outputs.id }}
+        MAX_ATTEMPTS: ${{ inputs.max_attempts }}
+        CONNECT_TIMEOUT: ${{ inputs.connect_timeout }}
+        MAX_TIME: ${{ inputs.max_time }}
+      run: "$GITHUB_ACTION_PATH/scripts/trigger.sh"
+
+    - name: Wait for deployment
+      id: wait
+      if: ${{ inputs.wait_for_deployment == 'true' }}
+      shell: bash
+      env:
+        DOKPLOY_URL: ${{ inputs.dokploy_url }}
+        DOKPLOY_API_KEY: ${{ inputs.api_key }}
+        RESOURCE_TYPE: ${{ inputs.type }}
+        RESOURCE_ID: ${{ steps.resolve.outputs.id }}
+        BASELINE_DEPLOYMENT_ID: ${{ steps.baseline.outputs.deployment_id }}
+        CHECK_INTERVAL: ${{ inputs.check_interval }}
+        DEPLOYMENT_TIMEOUT: ${{ inputs.deployment_timeout }}
+        CONNECT_TIMEOUT: ${{ inputs.connect_timeout }}
+      run: "$GITHUB_ACTION_PATH/scripts/wait.sh"
