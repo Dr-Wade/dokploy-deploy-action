@@ -1,4 +1,4 @@
-# Dokploy Deploy Action
+# Reliable Dokploy Deploy
 
 Trigger a [Dokploy](https://dokploy.com) **application** or **compose** deployment from GitHub Actions — built for the failure modes the naive one-curl approach hits in production.
 

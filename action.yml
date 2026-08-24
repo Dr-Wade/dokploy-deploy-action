@@ -1,4 +1,4 @@
-name: "Dokploy Deploy"
+name: "Reliable Dokploy Deploy"
 description: >-
   Trigger a Dokploy application or compose deployment — with connect timeouts,
   retries with backoff, and optional wait-for-completion. Built for busy
