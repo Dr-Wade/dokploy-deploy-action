@@ -85,7 +85,7 @@ Compose project:
 Semver tags (`v1.0.0`) plus a moving `v1` major tag. Pin the full commit SHA if you want supply-chain immutability:
 
 ```yaml
-uses: Dr-Wade/dokploy-deploy-action@<sha>  # v1.0.0
+uses: Dr-Wade/dokploy-deploy-action@<sha>  # v1.0.1
 ```
 
 ## License
