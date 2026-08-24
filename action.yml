@@ -1,8 +1,6 @@
 name: "Reliable Dokploy Deploy"
-description: >-
-  Trigger a Dokploy application or compose deployment — with connect timeouts,
-  retries with backoff, and optional wait-for-completion. Built for busy
-  Dokploy hosts where naive one-shot triggers time out.
+# Marketplace caps this at 125 characters.
+description: "Trigger Dokploy application/compose deployments with timeouts, retries with backoff, and optional wait-for-completion"
 author: "Edward Tombre"
 branding:
   icon: upload-cloud
