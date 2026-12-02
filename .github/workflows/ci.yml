@@ -13,6 +13,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run test harness (stubbed curl)
         run: bash tests/run.sh
+      - name: Migration tool (fake Dokploy + Infisical)
+        run: node --test "tools/*.test.mjs"
 
   shellcheck:
     name: ShellCheck
