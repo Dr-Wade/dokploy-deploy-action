@@ -85,6 +85,26 @@ in Infisical reaches the app on its next deploy; nobody types env into Dokploy a
 - Needs a Dokploy version that resolves secrets reached through Infisical imports (Dokploy PR
   #5414) if the folder imports another.
 
+### Moving an app's typed-in env into Infisical
+
+The Infisical step refuses an env that still holds values typed into Dokploy. To move them, run
+`tools/dokploy-to-infisical.mjs` once per app and environment (Node 22+, no install):
+
+```sh
+DOKPLOY_URL=… DOKPLOY_TOKEN=… INFISICAL_TOKEN=… node tools/dokploy-to-infisical.mjs \
+  --type application --id <dokploy id> --infisical-url https://infisical.example.com \
+  --project <id> --environment production --path /my-app/api --provider infisical-production --dry-run
+```
+
+It copies each literal value into the folder and replaces it in Dokploy with its reference,
+leaving comments and other references byte for byte. It prints names only, refuses a key the
+folder already holds with a different value (`--overwrite` replaces it) or a duplicate key, writes
+nothing to Dokploy unless every value reached Infisical, and keeps the env as it was in a mode-600
+file under `~/.local/state/dokploy-to-infisical/` (delete it once the app runs on references).
+`INFISICAL_TOKEN` must be able to write the folder (a person's token, or `INFISICAL_CLIENT_ID` /
+`INFISICAL_CLIENT_SECRET` of a machine identity with write access). Values containing `${…}` are
+flagged: Infisical may read them as references to other secrets.
+
 ### Did the new version take over?
 
 Dokploy reports a deployment `done` once Docker has the new service spec, even when the new
