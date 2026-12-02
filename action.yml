@@ -1,6 +1,6 @@
 name: "Reliable Dokploy Deploy"
 # Marketplace caps this at 125 characters.
-description: "Trigger Dokploy application/compose deployments with timeouts, retries with backoff, and optional wait-for-completion"
+description: "Deploy to Dokploy with retries, wait for the result, and optionally fill the env from Infisical vault references"
 author: "Edward Tombre"
 branding:
   icon: upload-cloud
@@ -49,6 +49,54 @@ inputs:
     description: "Max seconds to wait for the deployment to complete"
     required: false
     default: "600"
+  infisical_url:
+    description: "Infisical base URL. Set it (with the other infisical_* inputs and vault_provider) to write the env as vault references before deploying"
+    required: false
+    default: ""
+  infisical_client_id:
+    description: "Universal-auth machine identity that can read the folder"
+    required: false
+    default: ""
+  infisical_client_secret:
+    description: "Its client secret"
+    required: false
+    default: ""
+  infisical_project_id:
+    description: "Infisical project id"
+    required: false
+    default: ""
+  infisical_environment:
+    description: "Infisical environment slug, e.g. production"
+    required: false
+    default: ""
+  infisical_path:
+    description: "Infisical folder whose secrets (imports included) become the env, e.g. /my-app or /my-app/api"
+    required: false
+    default: "/"
+  vault_provider:
+    description: "Name of the Dokploy secrets provider that reads that Infisical project and environment"
+    required: false
+    default: ""
+  replace_literals:
+    description: "Overwrite env lines that aren't vault references (values typed into Dokploy). Refused otherwise (`true`/`false`)"
+    required: false
+    default: "false"
+  dry_run:
+    description: "Report the env changes and deploy nothing (`true`/`false`)"
+    required: false
+    default: "false"
+  health_url:
+    description: "After the deployment, poll this URL until it answers 2xx (and reports expected_commit, when set)"
+    required: false
+    default: ""
+  expected_commit:
+    description: "Commit the app must report on health_url, e.g. ${{ github.sha }}; empty = 2xx is enough"
+    required: false
+    default: ""
+  health_timeout:
+    description: "Max seconds to wait for health_url"
+    required: false
+    default: "300"
 
 outputs:
   attempts:
@@ -57,6 +105,15 @@ outputs:
   deployment_status:
     description: "Final status when waiting: done | error | timeout (empty when not waiting)"
     value: ${{ steps.wait.outputs.status }}
+  env_added:
+    description: "Env names the vault step added (comma-separated)"
+    value: ${{ steps.env.outputs.env_added }}
+  env_removed:
+    description: "Env names the vault step removed (comma-separated)"
+    value: ${{ steps.env.outputs.env_removed }}
+  health:
+    description: "ok | timeout when health_url is set"
+    value: ${{ steps.health.outputs.health }}
 
 runs:
   using: composite
@@ -80,11 +137,33 @@ runs:
         fi
         echo "id=$id" >> "$GITHUB_OUTPUT"
 
+    # Right before the trigger, so the env never runs ahead of an image a
+    # failed build didn't push.
+    - name: Write env as Infisical vault references
+      id: env
+      if: ${{ inputs.infisical_url != '' }}
+      shell: bash
+      env:
+        DOKPLOY_URL: ${{ inputs.dokploy_url }}
+        DOKPLOY_API_KEY: ${{ inputs.api_key }}
+        RESOURCE_TYPE: ${{ inputs.type }}
+        RESOURCE_ID: ${{ steps.resolve.outputs.id }}
+        INFISICAL_URL: ${{ inputs.infisical_url }}
+        INFISICAL_CLIENT_ID: ${{ inputs.infisical_client_id }}
+        INFISICAL_CLIENT_SECRET: ${{ inputs.infisical_client_secret }}
+        INFISICAL_PROJECT_ID: ${{ inputs.infisical_project_id }}
+        INFISICAL_ENVIRONMENT: ${{ inputs.infisical_environment }}
+        INFISICAL_PATH: ${{ inputs.infisical_path }}
+        VAULT_PROVIDER: ${{ inputs.vault_provider }}
+        REPLACE_LITERALS: ${{ inputs.replace_literals }}
+        DRY_RUN: ${{ inputs.dry_run }}
+      run: "$GITHUB_ACTION_PATH/scripts/vault-env.sh"
+
     # Snapshot the newest deployment BEFORE triggering, so the wait step never
     # mistakes a previous (possibly still-running) deployment for the new one.
     - name: Snapshot latest deployment
       id: baseline
-      if: ${{ inputs.wait_for_deployment == 'true' }}
+      if: ${{ inputs.wait_for_deployment == 'true' && inputs.dry_run != 'true' }}
       shell: bash
       env:
         DOKPLOY_URL: ${{ inputs.dokploy_url }}
@@ -103,6 +182,7 @@ runs:
 
     - name: Trigger deployment
       id: trigger
+      if: ${{ inputs.dry_run != 'true' }}
       shell: bash
       env:
         DOKPLOY_URL: ${{ inputs.dokploy_url }}
@@ -116,7 +196,7 @@ runs:
 
     - name: Wait for deployment
       id: wait
-      if: ${{ inputs.wait_for_deployment == 'true' }}
+      if: ${{ inputs.wait_for_deployment == 'true' && inputs.dry_run != 'true' }}
       shell: bash
       env:
         DOKPLOY_URL: ${{ inputs.dokploy_url }}
@@ -128,3 +208,15 @@ runs:
         DEPLOYMENT_TIMEOUT: ${{ inputs.deployment_timeout }}
         CONNECT_TIMEOUT: ${{ inputs.connect_timeout }}
       run: "$GITHUB_ACTION_PATH/scripts/wait.sh"
+
+    - name: Wait for the app to run this commit
+      id: health
+      if: ${{ inputs.health_url != '' && inputs.dry_run != 'true' }}
+      shell: bash
+      env:
+        HEALTH_URL: ${{ inputs.health_url }}
+        EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        HEALTH_TIMEOUT: ${{ inputs.health_timeout }}
+        CHECK_INTERVAL: ${{ inputs.check_interval }}
+        CONNECT_TIMEOUT: ${{ inputs.connect_timeout }}
+      run: "$GITHUB_ACTION_PATH/scripts/health.sh"

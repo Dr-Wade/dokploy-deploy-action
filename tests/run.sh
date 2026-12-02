@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # the ${{vault…}} strings are literal: what Dokploy reads
 # Test harness for trigger.sh / wait.sh using a scripted curl stub.
 #
 # Each scenario writes a plan file: one line per curl invocation.
@@ -14,6 +15,10 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/curl" <<'STUB'
 #!/usr/bin/env bash
+# Record the call (its last argument is the URL) and any body sent on stdin.
+url="${*: -1}"
+echo "$url" >> "$CURL_CALLS"
+for a in "$@"; do [ "$a" = "@-" ] && { cat > "$CURL_BODY.$(wc -l < "$CURL_CALLS")"; }; done
 plan="$CURL_PLAN"
 line=$(head -1 "$plan")
 sed -i '1d' "$plan"
@@ -48,10 +53,15 @@ check () { # <name> <expected_exit> <actual_exit> [expected_output_line]
 }
 
 scenario () { # <plan lines via stdin>
-  export CURL_PLAN="$WORK/plan"
+  export CURL_PLAN="$WORK/plan" CURL_CALLS="$WORK/calls" CURL_BODY="$WORK/body"
   cat > "$CURL_PLAN"
   : > "$GITHUB_OUTPUT"
+  : > "$CURL_CALLS"
+  rm -f "$WORK"/body.*
 }
+
+wrote () { grep -q 'saveEnvironment$' "$CURL_CALLS"; }
+saved () { jq -r "$1" "$WORK/body.4"; } # login, list, one, save: the save is call 4
 
 # ── trigger.sh ────────────────────────────────────────────────────────────────
 
@@ -132,6 +142,126 @@ P
 BASELINE_DEPLOYMENT_ID="old-1" CHECK_INTERVAL=1 DEPLOYMENT_TIMEOUT=2 \
   "$ROOT/scripts/wait.sh" >/dev/null 2>&1
 check "wait: no new deployment → timeout" 1 $? "status=timeout"
+
+# ── vault-env.sh ──────────────────────────────────────────────────────────────
+
+vault () { # extra env as arguments
+  env INFISICAL_URL=https://infisical.test INFISICAL_CLIENT_ID=id INFISICAL_CLIENT_SECRET=secret \
+    INFISICAL_PROJECT_ID=p1 INFISICAL_ENVIRONMENT=production INFISICAL_PATH=/app/api/ \
+    VAULT_PROVIDER=infisical-prod "$@" "$ROOT/scripts/vault-env.sh" >/dev/null 2>&1
+}
+LOGIN='json:{"accessToken":"t0k"}'
+LIST='json:{"secrets":[{"secretKey":"B_KEY"},{"secretKey":"A_KEY"}],"imports":[{"secretPath":"/app/_shared","secrets":[{"secretKey":"SHARED"},{"secretKey":"A_KEY"}]}]}'
+REFS='A_KEY=${{vault.infisical-prod./app/api:A_KEY}}
+B_KEY=${{vault.infisical-prod./app/api:B_KEY}}
+SHARED=${{vault.infisical-prod./app/api:SHARED}}'
+
+scenario <<P
+$LOGIN
+$LIST
+json:{"env":"OLD=\${{vault.infisical-prod./app/api:OLD}}","buildArgs":"V=1","buildSecrets":null,"createEnvFile":false}
+json:{}
+P
+vault
+check "vault: writes one reference per name, imports included, build settings kept" 0 $? "env_removed=OLD"
+if wrote && [ "$(saved .env)" = "$REFS" ] && [ "$(saved .buildArgs)" = "V=1" ] && [ "$(saved .createEnvFile)" = "false" ] \
+  && [ "$(saved .applicationId)" = "app-1" ]; then echo "PASS  vault: body"; pass=$((pass+1)); else echo "FAIL  vault: body"; fail=$((fail+1)); fi
+if grep -q 'viewSecretValue=false' "$CURL_CALLS" && grep -q 'secretPath=%2Fapp%2Fapi&' "$CURL_CALLS"; then
+  echo "PASS  vault: asks Infisical for names only, normalised path"; pass=$((pass+1)); else echo "FAIL  vault: list query"; fail=$((fail+1)); fi
+
+scenario <<P
+$LOGIN
+$LIST
+json:{"env":"A_KEY=typed-in-value\nB_KEY=\${{vault.infisical-prod./app/api:B_KEY}}\nC=\${{project.C}}"}
+P
+vault
+check "vault: refuses an env holding values or other references" 1 $?
+if ! wrote; then echo "PASS  vault: refused env left alone"; pass=$((pass+1)); else echo "FAIL  vault: refused env was written"; fail=$((fail+1)); fi
+
+scenario <<P
+$LOGIN
+$LIST
+json:{"env":"A_KEY=typed-in-value","buildArgs":null,"buildSecrets":null}
+json:{}
+P
+vault REPLACE_LITERALS=true
+check "vault: replace_literals overwrites once the values are in Infisical" 0 $? "env_keys=3"
+
+scenario <<P
+$LOGIN
+$LIST
+json:{"env":$(jq -Rs . <<<"$REFS")}
+P
+vault
+check "vault: an env already equal is not rewritten" 0 $?
+if ! wrote; then echo "PASS  vault: no write when unchanged"; pass=$((pass+1)); else echo "FAIL  vault: rewrote an equal env"; fail=$((fail+1)); fi
+
+scenario <<P
+$LOGIN
+$LIST
+json:{"env":""}
+P
+vault DRY_RUN=true
+check "vault: dry run writes nothing" 0 $? "env_added=A_KEY,B_KEY,SHARED"
+if ! wrote; then echo "PASS  vault: dry run left env alone"; pass=$((pass+1)); else echo "FAIL  vault: dry run wrote"; fail=$((fail+1)); fi
+
+scenario <<P
+$LOGIN
+json:{"secrets":[],"imports":[]}
+P
+vault
+check "vault: an empty folder (a wrong path?) fails instead of emptying the env" 1 $?
+
+scenario <<'P'
+exit:22
+P
+vault
+check "vault: a refused login fails" 1 $?
+
+scenario <<P
+$LOGIN
+json:{"secrets":[{"secretKey":"bad-name"}]}
+P
+vault
+check "vault: a name no shell could export fails" 1 $?
+
+scenario <<P
+$LOGIN
+$LIST
+json:{"env":"","createEnvFile":true}
+json:{}
+P
+vault RESOURCE_TYPE=compose RESOURCE_ID=cmp-1 INFISICAL_PATH=/
+check "vault: compose, root folder" 0 $?
+if [ "$(saved .composeId)" = "cmp-1" ] && [ "$(saved .env | head -1)" = 'A_KEY=${{vault.infisical-prod.A_KEY}}' ] \
+  && [ "$(saved 'has("buildArgs")')" = "false" ]; then echo "PASS  vault: compose body"; pass=$((pass+1)); else echo "FAIL  vault: compose body"; fail=$((fail+1)); fi
+
+# ── health.sh ─────────────────────────────────────────────────────────────────
+
+scenario <<'P'
+fail
+json:{"status":"ok","commit":"0000000aaaa"}
+json:{"status":"ok","commit":"abc1234def5678"}
+P
+HEALTH_URL=https://app.test/health EXPECTED_COMMIT=abc1234def567890aaaaaaaaaaaaaaaaaaaaaaaa CHECK_INTERVAL=0 HEALTH_TIMEOUT=30 \
+  "$ROOT/scripts/health.sh" >/dev/null 2>&1
+check "health: waits past a down app and an old commit" 0 $? "health=ok"
+
+scenario <<'P'
+json:{"commit":"0000000aaaa"}
+json:{"commit":"0000000aaaa"}
+json:{"commit":"0000000aaaa"}
+json:{"commit":"0000000aaaa"}
+P
+HEALTH_URL=https://app.test/health EXPECTED_COMMIT=abc1234 CHECK_INTERVAL=1 HEALTH_TIMEOUT=2 \
+  "$ROOT/scripts/health.sh" >/dev/null 2>&1
+check "health: the old commit never leaving times out" 1 $? "health=timeout"
+
+scenario <<'P'
+json:ok
+P
+HEALTH_URL=https://app.test/health CHECK_INTERVAL=0 HEALTH_TIMEOUT=5 "$ROOT/scripts/health.sh" >/dev/null 2>&1
+check "health: without a commit, 2xx is enough" 0 $? "health=ok"
 
 echo
 echo "$pass passed, $fail failed"

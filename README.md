@@ -12,7 +12,7 @@ Every existing Dokploy action is a bare `curl` against `application.deploy` — 
 
 This action fixes all three: every attempt fails fast (15s connect timeout), transient failures retry with linear backoff, hard client errors (401/404) fail immediately, and an optional wait mode polls until *the deployment your trigger created* — identified against a pre-trigger snapshot, so a still-running older deployment is never mistaken for it — reaches `done` or `error`.
 
-The retry logic is covered by a stubbed-curl test suite (`tests/run.sh`) exercising every scenario above, and the scripts are ShellCheck-clean.
+The retry logic, the Infisical env step and the health wait are covered by a stubbed-curl test suite (`tests/run.sh`) exercising every scenario above, and the scripts are ShellCheck-clean.
 
 ## Usage
 
@@ -49,6 +49,53 @@ Compose project:
     compose_id: ${{ vars.MY_COMPOSE_ID }}
 ```
 
+### Env from Infisical
+
+Dokploy can read [Infisical](https://infisical.com) secrets natively (a *secrets provider*), but only
+as one `${{vault.<provider>.<path>:KEY}}` reference per key, typed into each app's env, and Infisical
+has no Dokploy sync. Give the action an Infisical folder and it writes that env for you right
+before every deploy: one reference per secret in the folder, its imports included. A secret added
+in Infisical reaches the app on its next deploy; nobody types env into Dokploy again.
+
+```yaml
+- uses: Dr-Wade/dokploy-deploy-action@<sha>
+  with:
+    dokploy_url: ${{ vars.DOKPLOY_URL }}
+    api_key: ${{ secrets.DOKPLOY_TOKEN }}
+    application_id: ${{ vars.DOKPLOY_API_APP_ID }}
+    wait_for_deployment: "true"
+    infisical_url: https://infisical.example.com
+    infisical_client_id: ${{ secrets.INFISICAL_CLIENT_ID }}
+    infisical_client_secret: ${{ secrets.INFISICAL_CLIENT_SECRET }}
+    infisical_project_id: 0f1e…
+    infisical_environment: production
+    infisical_path: /my-app/api
+    vault_provider: infisical-production   # the Dokploy provider for that project + environment
+```
+
+- **No value passes through the job.** Infisical is asked for names only
+  (`viewSecretValue=false`); Dokploy fetches the values at deploy time and fails the deployment
+  when one is missing.
+- **It refuses to overwrite data.** An env line that isn't a vault reference (a value typed into
+  Dokploy, a `${{project.X}}`) fails the step and nothing is written. Move those values into
+  Infisical, then run once with `replace_literals: "true"`.
+- **An empty folder fails** instead of emptying the env: a mistyped path never wipes an app.
+- **`dry_run: "true"`** prints the names it would add and remove, and deploys nothing.
+- The app's build args, build secrets and env-file setting are written back unchanged.
+- Needs a Dokploy version that resolves secrets reached through Infisical imports (Dokploy PR
+  #5414) if the folder imports another.
+
+### Did the new version take over?
+
+Dokploy reports a deployment `done` once Docker has the new service spec, even when the new
+container then fails its start and Swarm keeps the old one serving. With `health_url`, the action
+waits until the app answers, and with `expected_commit` until it reports that commit:
+
+```yaml
+    health_url: https://my-app.example.com/api/health   # answers e.g. {"commit":"<sha>"}
+    expected_commit: ${{ github.sha }}
+```
+
 ## Inputs
 
 | Input | Required | Default | Description |
@@ -64,6 +111,17 @@ Compose project:
 | `wait_for_deployment` | | `false` | Poll until the triggered deployment reaches `done`/`error` |
 | `check_interval` | | `5` | Seconds between status polls |
 | `deployment_timeout` | | `600` | Max seconds to wait for completion |
+| `infisical_url` | | `""` | Infisical base URL; set it to write the env from Infisical before deploying |
+| `infisical_client_id` / `infisical_client_secret` | with `infisical_url` | `""` | Universal-auth machine identity that can read the folder |
+| `infisical_project_id` | with `infisical_url` | `""` | Infisical project id |
+| `infisical_environment` | with `infisical_url` | `""` | Environment slug, e.g. `production` |
+| `infisical_path` | | `/` | Folder whose secrets (imports included) become the env |
+| `vault_provider` | with `infisical_url` | `""` | Name of the Dokploy secrets provider for that project and environment |
+| `replace_literals` | | `false` | Overwrite env lines that aren't vault references |
+| `dry_run` | | `false` | Report env changes, deploy nothing |
+| `health_url` | | `""` | Poll after the deployment until it answers 2xx |
+| `expected_commit` | | `""` | Commit the app must report on `health_url` |
+| `health_timeout` | | `300` | Max seconds to wait for `health_url` |
 
 ## Outputs
 
@@ -71,6 +129,8 @@ Compose project:
 |---|---|
 | `attempts` | How many trigger attempts were needed |
 | `deployment_status` | `done` \| `error` \| `timeout` when waiting (empty otherwise) |
+| `env_added` / `env_removed` | Names the Infisical step added / removed, comma-separated |
+| `health` | `ok` \| `timeout` when `health_url` is set |
 
 ## Behavior details
 
@@ -78,7 +138,7 @@ Compose project:
 - **Failed immediately:** other 4xx (a wrong id or api key won't improve with retries).
 - **Re-trigger safety:** Dokploy queues deployments per resource; re-deploying an already-current image is a no-op pull. A duplicate trigger caused by a retry racing a slow-but-successful request is harmless.
 - **Wait mode** snapshots the newest deployment id *before* triggering and only accepts a **newer** deployment's terminal status, so it can't latch onto a previous deployment.
-- Requires only `bash`, `curl` and (for wait mode) `jq` — all preinstalled on GitHub-hosted runners.
+- Requires only `bash`, `curl` and (for wait mode and the Infisical step) `jq` — all preinstalled on GitHub-hosted runners.
 
 ## Versioning
 
