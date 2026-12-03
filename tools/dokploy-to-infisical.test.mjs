@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const CLI = new URL("./dokploy-to-infisical.mjs", import.meta.url).pathname;
 
-async function fake({ env, store = {}, failBatch = false }) {
+async function fake({ env, store = {}, failBatch = false, noFolder = false }) {
     const state = { env, store: { ...store }, saved: null, calls: [] };
     const server = createServer(async (req, res) => {
         let body = "";
@@ -21,6 +21,9 @@ async function fake({ env, store = {}, failBatch = false }) {
         const json = (code, data) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(data)); };
         if (url.pathname === "/api/application.one") return json(200, { env: state.env, buildArgs: "B=1", buildSecrets: null, createEnvFile: false });
         if (url.pathname === "/api/application.saveEnvironment") { state.saved = JSON.parse(body); return json(200, {}); }
+        if (url.pathname === "/api/v4/secrets" && noFolder) {
+            return json(404, { message: "Folder with path '/app/api' in environment 'production' was not found.", error: "NotFound", statusCode: 404 });
+        }
         if (url.pathname === "/api/v4/secrets") {
             const view = url.searchParams.get("viewSecretValue") === "true";
             return json(200, { secrets: Object.entries(state.store).map(([k, v]) => ({ secretKey: k, ...(view ? { secretValue: v } : {}) })) });
@@ -94,5 +97,15 @@ test("--dry-run writes nothing", async () => {
         const r = await cli(f.url, ["--dry-run"], mkdtempSync(join(tmpdir(), "d2i-")));
         assert.equal(r.code, 0, r.out);
         assert.deepEqual([f.state.saved, f.state.store], [null, {}]);
+    } finally { f.close(); }
+});
+
+test("a refused read names Infisical's reason; a missing folder writes nothing", async () => {
+    const f = await fake({ env: "A=1\n", noFolder: true });
+    try {
+        const r = await cli(f.url, ["--dry-run"], mkdtempSync(join(tmpdir(), "d2i-")));
+        assert.equal(r.code, 1);
+        assert.match(r.out, /GET secrets answered 404\. Folder with path '\/app\/api' in environment 'production' was not found/);
+        assert.equal(f.state.saved, null);
     } finally { f.close(); }
 });
