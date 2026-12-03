@@ -7,7 +7,13 @@
 //   DOKPLOY_URL=… DOKPLOY_TOKEN=… INFISICAL_TOKEN=… node tools/dokploy-to-infisical.mjs \
 //     --type application --id <dokploy id> \
 //     --infisical-url https://infisical.example.com --project <id> --environment production \
-//     --path /my-app/api --provider infisical-production [--dry-run] [--overwrite]
+//     --path /my-app/api --provider infisical-production [--dry-run] [--overwrite] \
+//     [--shared NAME,NAME,…]
+//
+// --shared: names that belong in the folder --path imports (its `_shared`, when a repo deploys
+// several apps). They are written there instead; Dokploy still references them through --path,
+// and the import resolves them. --path must import exactly one folder (or name it with
+// --shared-path). A --path that has subfolders is refused: it is a repo's folder, not an app's.
 //
 // INFISICAL_TOKEN: a token that can write the folder (`infisical login`, then
 // `infisical user get token --plain`), or INFISICAL_CLIENT_ID / INFISICAL_CLIENT_SECRET of a
@@ -38,6 +44,8 @@ const { values: o } = parseArgs({
         provider: { type: "string" },
         "dry-run": { type: "boolean" },
         overwrite: { type: "boolean" },
+        shared: { type: "string", default: "" },
+        "shared-path": { type: "string" },
     },
 });
 const fail = (m) => { console.error(m); process.exit(1); };
@@ -79,19 +87,53 @@ const infisical = (path, init = {}) => call(`${inf}/api/v4/${path}`, {
     ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 }, `Infisical ${init.method ?? "GET"} ${path.split("?")[0]}`);
 
+const infisicalV2 = (path, init = {}) => call(`${inf}/api/v2/${path}`, {
+    ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+}, `Infisical ${init.method ?? "GET"} ${path.split("?")[0]}`);
+
 // ── read both sides ──────────────────────────────────────────────────────────────────────────
 const app = await dokploy(`${o.type}.one?${new URLSearchParams({ [idField]: o.id })}`);
 const env = parseEnv(app.env ?? "");
+const at = (p) => new URLSearchParams({ projectId: o.project, environment: o.environment, path: p });
+
+// A folder with subfolders belongs to a repo, not an app: values written there reach no app.
+const sub = (await infisicalV2(`folders?${at(folder)}`)).folders ?? [];
+if (sub.length) fail(`${where} has subfolders (${sub.map((f) => f.name).join(", ")}): give --path the app's folder, e.g. ${folder === "/" ? "" : folder}/${sub.find((f) => !f.name.startsWith("_"))?.name ?? sub[0].name}.`);
+
+const shared = o.shared.split(",").map((s) => s.trim()).filter(Boolean);
+let sharedFolder = null;
+if (shared.length) {
+    const imports = (await infisicalV2(`secret-imports?${at(folder)}`)).secretImports ?? [];
+    const own = imports.filter((i) => i.importEnv?.slug === o.environment).map((i) => i.importPath);
+    sharedFolder = o["shared-path"] ?? (own.length === 1 ? own[0] : null);
+    if (!sharedFolder) fail(`--shared needs ${where} to import exactly one folder of ${o.environment} (it imports ${own.length ? own.join(", ") : "none"}); name it with --shared-path.`);
+    if (!own.includes(sharedFolder)) fail(`${where} doesn't import ${o.environment}:${sharedFolder}: add the import first, or Dokploy couldn't resolve those names.`);
+    const absent = shared.filter((n) => !env.entries.some((e) => e.name === n));
+    if (absent.length) console.log(`not in Dokploy's env, so not moved: ${absent.join(", ")}`);
+}
+const read = async (p) => {
+    const q = new URLSearchParams({
+        projectId: o.project, environment: o.environment, secretPath: p,
+        viewSecretValue: "true", expandSecretReferences: "false", includeImports: "false",
+    });
+    return new Map((await infisical(`secrets?${q}`)).secrets.map((s) => [s.secretKey, s.secretValue]));
+};
+const inFolder = await read(folder);
+const inShared = sharedFolder ? await read(sharedFolder) : new Map();
+// Each name is compared with the folder it will be written to.
+const existing = new Map([...inFolder].filter(([k]) => !shared.includes(k)));
+for (const [k, v] of inShared) if (shared.includes(k)) existing.set(k, v);
+const shadowing = shared.filter((k) => inFolder.has(k));
 const q = new URLSearchParams({
     projectId: o.project, environment: o.environment, secretPath: folder,
     viewSecretValue: "true", expandSecretReferences: "false", includeImports: "false",
 });
-const listed = await infisical(`secrets?${q}`);
-const existing = new Map(listed.secrets.map((s) => [s.secretKey, s.secretValue]));
 
 const plan = planMove(env, existing, { provider: o.provider, folder, overwrite: o.overwrite });
 const say = (label, names) => names.length && console.log(`${label}: ${names.join(", ")}`);
-say("to create in Infisical", plan.create.map((s) => s.secretKey));
+const into = (list, inShared) => list.map((s) => s.secretKey).filter((k) => shared.includes(k) === inShared);
+say(`to create in ${where}`, into(plan.create, false));
+if (sharedFolder) say(`to create in ${o.environment}:${sharedFolder} (shared)`, into(plan.create, true));
 say("to update in Infisical (--overwrite)", plan.update.map((s) => s.secretKey));
 say("already in Infisical with the same value", plan.same);
 say("left in Dokploy, already references", plan.references);
@@ -101,6 +143,7 @@ const problems = [];
 if (plan.conflict.length) problems.push(`in Infisical ${where} with a different value (--overwrite to replace): ${plan.conflict.join(", ")}`);
 if (plan.duplicates.length) problems.push(`set twice in Dokploy's env: ${plan.duplicates.join(", ")}`);
 if (plan.unusable.length) problems.push(`not usable as variable names: ${plan.unusable.join(", ")}`);
+if (shadowing.length) problems.push(`in ${where} too, where they would hide ${sharedFolder}'s: ${shadowing.join(", ")} (delete them there first)`);
 if (plan.backticks.length) problems.push(`values holding a backtick, which can't pass through a reference intact: ${plan.backticks.join(", ")}`);
 if (problems.length) fail(`Refusing, nothing written:\n  ${problems.join("\n  ")}`);
 if (!plan.moved.length) { console.log("Nothing to move."); process.exit(0); }
@@ -112,14 +155,17 @@ mkdirSync(dir, { recursive: true, mode: 0o700 });
 const backup = join(dir, `${o.type}-${o.id}-${new Date().toISOString().replace(/[:.]/g, "-")}.env`);
 writeFileSync(backup, app.env ?? "", { mode: 0o600, flag: "wx" });
 
-const batch = (method, secrets) => secrets.length && infisical("secrets/batch", {
-    method, body: JSON.stringify({ projectId: o.project, environment: o.environment, secretPath: folder, secrets }),
+const batch = (method, secrets, secretPath) => secrets.length && infisical("secrets/batch", {
+    method, body: JSON.stringify({ projectId: o.project, environment: o.environment, secretPath, secrets }),
 });
-await batch("POST", plan.create);
-await batch("PATCH", plan.update);
+for (const [list, method] of [[plan.create, "POST"], [plan.update, "PATCH"]]) {
+    await batch(method, list.filter((s) => !shared.includes(s.secretKey)), folder);
+    if (sharedFolder) await batch(method, list.filter((s) => shared.includes(s.secretKey)), sharedFolder);
+}
 
-const after = await infisical(`secrets?${new URLSearchParams({ ...Object.fromEntries(q), viewSecretValue: "false" })}`);
-const have = new Set(after.secrets.map((s) => s.secretKey));
+// Read back through the import, the way Dokploy will resolve the references.
+const after = await infisical(`secrets?${new URLSearchParams({ ...Object.fromEntries(q), viewSecretValue: "false", includeImports: "true" })}`);
+const have = new Set([...after.secrets, ...(after.imports ?? []).flatMap((i) => i.secrets)].map((s) => s.secretKey));
 const missing = plan.moved.filter((k) => !have.has(k));
 if (missing.length) fail(`Infisical doesn't list ${missing.join(", ")} after the write; Dokploy left as it was. Backup: ${backup}`);
 
