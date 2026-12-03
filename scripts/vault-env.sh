@@ -21,8 +21,11 @@
 # Env:
 #   DOKPLOY_URL, DOKPLOY_API_KEY, RESOURCE_TYPE, RESOURCE_ID   as trigger.sh
 #   INFISICAL_URL            e.g. https://infisical.example.com
+#   INFISICAL_IDENTITY_ID    machine identity to log in as with the job's GitHub OIDC token
+#                            (needs `permissions: id-token: write`); or, instead:
 #   INFISICAL_CLIENT_ID      universal-auth machine identity (read access to the folder)
 #   INFISICAL_CLIENT_SECRET
+#   INFISICAL_OIDC_AUDIENCE  audience of the OIDC token     (default: GitHub's, the owner's URL)
 #   INFISICAL_PROJECT_ID
 #   INFISICAL_ENVIRONMENT    environment slug, e.g. production
 #   INFISICAL_PATH           folder, e.g. /my-app or /my-app/api      (default /)
@@ -39,8 +42,10 @@ set -euo pipefail
 : "${RESOURCE_TYPE:?RESOURCE_TYPE is required}"
 : "${RESOURCE_ID:?RESOURCE_ID is required}"
 : "${INFISICAL_URL:?INFISICAL_URL is required}"
-: "${INFISICAL_CLIENT_ID:?INFISICAL_CLIENT_ID is required}"
-: "${INFISICAL_CLIENT_SECRET:?INFISICAL_CLIENT_SECRET is required}"
+if [ -z "${INFISICAL_IDENTITY_ID:-}" ]; then
+  : "${INFISICAL_CLIENT_ID:?INFISICAL_IDENTITY_ID (OIDC) or INFISICAL_CLIENT_ID/SECRET is required}"
+  : "${INFISICAL_CLIENT_SECRET:?INFISICAL_CLIENT_SECRET is required with INFISICAL_CLIENT_ID}"
+fi
 : "${INFISICAL_PROJECT_ID:?INFISICAL_PROJECT_ID is required}"
 : "${INFISICAL_ENVIRONMENT:?INFISICAL_ENVIRONMENT is required}"
 : "${VAULT_PROVIDER:?VAULT_PROVIDER is required}"
@@ -65,14 +70,34 @@ emit () { [ -n "${GITHUB_OUTPUT:-}" ] && echo "$1=$2" >> "$GITHUB_OUTPUT"; retur
 fetch () { curl -sf --connect-timeout 15 --max-time 60 "$@"; }
 
 # ── Infisical: the folder's names ────────────────────────────────────────────
-login_body=$(jq -n --arg id "$INFISICAL_CLIENT_ID" --arg secret "$INFISICAL_CLIENT_SECRET" \
-  '{clientId: $id, clientSecret: $secret}')
+if [ -n "${INFISICAL_IDENTITY_ID:-}" ]; then
+  # OIDC: GitHub signs a token naming the repo, branch and workflow, and Infisical
+  # checks it against the identity's subject, audience and claims. No stored secret.
+  if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+    echo "::error::No GitHub OIDC token available: give the job \`permissions: id-token: write\`"
+    exit 1
+  fi
+  id_url="$ACTIONS_ID_TOKEN_REQUEST_URL"
+  [ -n "${INFISICAL_OIDC_AUDIENCE:-}" ] && id_url="$id_url&audience=$(jq -rn --arg a "$INFISICAL_OIDC_AUDIENCE" '$a | @uri')"
+  jwt=$(fetch -H "authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$id_url" | jq -r '.value // empty') || jwt=""
+  [ -n "$jwt" ] || { echo "::error::GitHub would not issue an OIDC token for this job"; exit 1; }
+  [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$jwt"
+  login_body=$(jq -n --arg id "$INFISICAL_IDENTITY_ID" --arg jwt "$jwt" '{identityId: $id, jwt: $jwt}')
+  login_url="${INFISICAL_URL%/}/api/v1/auth/oidc-auth/login"
+  login_hint="check the identity's OIDC subject, audience and claims against this repo and branch"
+  unset jwt
+else
+  login_body=$(jq -n --arg id "$INFISICAL_CLIENT_ID" --arg secret "$INFISICAL_CLIENT_SECRET" \
+    '{clientId: $id, clientSecret: $secret}')
+  login_url="${INFISICAL_URL%/}/api/v1/auth/universal-auth/login"
+  login_hint="check INFISICAL_CLIENT_ID/SECRET and the URL"
+fi
 # Bodies go through stdin, never the command line, where a process list would show them.
-login=$(fetch -X POST -H 'content-type: application/json' --data-binary @- \
-  "${INFISICAL_URL%/}/api/v1/auth/universal-auth/login" <<<"$login_body") || {
-  echo "::error::Infisical refused the machine identity's login (check INFISICAL_CLIENT_ID/SECRET and the URL)"
+login=$(fetch -X POST -H 'content-type: application/json' --data-binary @- "$login_url" <<<"$login_body") || {
+  echo "::error::Infisical refused the machine identity's login ($login_hint)"
   exit 1
 }
+unset login_body
 token=$(jq -r '.accessToken // empty' <<<"$login")
 [ -n "$token" ] || { echo "::error::Infisical's login answer has no access token"; exit 1; }
 [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$token"
