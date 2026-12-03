@@ -42,10 +42,10 @@ test("planMove rewrites only the moved assignments; comments, references and the
     const plan = planMove(parseEnv(text), new Map([["LAST", "other"]]), { provider: "p", folder: "/app" });
     assert.equal(plan.env, [
         "# a comment that stays",
-        "PLAIN=${{vault.p./app:PLAIN}}",
-        "QUOTED=${{vault.p./app:QUOTED}}",
-        "SINGLE=${{vault.p./app:SINGLE}}",
-        "PEM=${{vault.p./app:PEM}}",
+        "PLAIN=`${{vault.p./app:PLAIN}}`",
+        "QUOTED=`${{vault.p./app:QUOTED}}`",
+        "SINGLE=`${{vault.p./app:SINGLE}}`",
+        "PEM=`${{vault.p./app:PEM}}`",
         "REF=${{vault.old.SOMETHING}}",
         "PROJ=${{project.SHARED}}",
         "",
@@ -59,5 +59,21 @@ test("planMove: --overwrite updates a different value; duplicates and ${X} value
     assert.deepEqual(plan.duplicates, ["A"]);
     assert.deepEqual(plan.expands, ["B"]);
     assert.deepEqual(plan.update.map((s) => s.secretKey), ["C"]);
-    assert.ok(plan.env.startsWith("A=1\nA=2\nB=${{vault.p.B}}\nC=${{vault.p.C}}"), "a root folder needs no path in the reference");
+    assert.ok(plan.env.startsWith("A=1\nA=2\nB=`${{vault.p.B}}`\nC=`${{vault.p.C}}`"), "a root folder needs no path in the reference");
+});
+
+test("planMove refuses a value holding a backtick: the reference is written in backticks", () => {
+    const plan = planMove(parseEnv("A=has`tick\nB=fine\n"), new Map(), { provider: "p", folder: "/" });
+    assert.deepEqual(plan.backticks, ["A"]);
+    assert.deepEqual(plan.moved, ["B"]);
+});
+
+test("the written env gives Dokploy back every value intact: multi-line, #, quotes, spaces", async () => {
+    // What Dokploy does at deploy: paste each resolved value into the text, then parse it with dotenv.
+    const values = { PEM: "-----BEGIN KEY-----\nabc#def\n-----END KEY-----\n", HASH: "a #b", Q: "it's \"quoted\"", SP: "  padded  ", ESC: "literal\\n" };
+    const env = parseEnv(Object.keys(values).map((k) => `${k}=placeholder`).join("\n"));
+    const plan = planMove(env, new Map(), { provider: "p", folder: "/app" });
+    const resolved = plan.env.replace(/\$\{\{vault\.p\.\/app:([A-Z]+)\}\}/g, (_, k) => values[k]);
+    const back = Object.fromEntries(parseEnv(resolved).entries.map((e) => [e.name, e.value]));
+    assert.deepEqual(back, values);
 });

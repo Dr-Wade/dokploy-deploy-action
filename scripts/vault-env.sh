@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # Write a Dokploy application's (or compose's) environment as Infisical vault
-# references: one `KEY=${{vault.<provider>.<path>:KEY}}` line per secret in an
+# references: one KEY=`${{vault.<provider>.<path>:KEY}}` line per secret in an
 # Infisical folder, its imports included.
+#
+# The backticks matter. Dokploy pastes each resolved value into the env text and
+# only then parses it with dotenv, so an unquoted reference to a multi-line value
+# (a PEM key) keeps its first line, and one holding `#` loses the rest. Inside
+# backticks dotenv takes the value verbatim: newlines, `#`, quotes, spaces. Only a
+# value that itself holds a backtick can't pass; the migration tool refuses those.
 #
 # Dokploy resolves `${{vault.…}}` references itself at deploy time and fails
 # the deploy when one is missing, but it takes them one key at a time, and
@@ -127,7 +133,7 @@ fi
 
 if [ "$folder" = "/" ]; then ref_of () { printf '%s' "$1"; }; else ref_of () { printf '%s:%s' "$folder" "$1"; }; fi
 # shellcheck disable=SC2016 # the ${{…}} is literal: it is what Dokploy reads
-next=$(while IFS= read -r k; do printf '%s=${{vault.%s.%s}}\n' "$k" "$VAULT_PROVIDER" "$(ref_of "$k")"; done <<<"$names")
+next=$(while IFS= read -r k; do printf '%s=`${{vault.%s.%s}}`\n' "$k" "$VAULT_PROVIDER" "$(ref_of "$k")"; done <<<"$names")
 
 # ── Dokploy: compare, then write ─────────────────────────────────────────────
 current_json=$(fetch -H 'accept: application/json' -H "x-api-key: $DOKPLOY_API_KEY" \
@@ -139,7 +145,7 @@ current=$(jq -r '.env // ""' <<<"$current_json")
 
 # Lines that aren't a vault reference: values typed into Dokploy (a multi-line
 # one shows up as several such lines) or other kinds of reference.
-literal=$(grep -Ev '^[[:space:]]*(#|$)' <<<"$current" | grep -Ev '^[A-Za-z_][A-Za-z0-9_]*=\$\{\{vault\.' \
+literal=$(grep -Ev '^[[:space:]]*(#|$)' <<<"$current" | grep -Ev '^[A-Za-z_][A-Za-z0-9_]*=`?\$\{\{vault\.' \
   | sed -E 's/^([A-Za-z_][A-Za-z0-9_]*)=.*/\1/; t; s/.*/(a line without a name)/' | sort -u || true)
 
 names_of () { grep -Eo '^[A-Za-z_][A-Za-z0-9_]*=' <<<"$1" | tr -d '=' | sort -u || true; }
