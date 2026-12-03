@@ -52,9 +52,16 @@ const idField = o.type === "compose" ? "composeId" : "applicationId";
 
 async function call(url, init, what) {
     const res = await fetch(url, init);
-    // Never print a response body: it may hold values.
-    if (!res.ok) fail(`${what} answered ${res.status}.`);
+    // Never print a response body: it may hold values. A refused read is the exception: its body is
+    // an error such as Infisical's "Folder with path '/x' in environment 'staging' was not found",
+    // and only its `message` is printed. A write's error is never printed: it could quote the input.
+    if (!res.ok) fail(`${what} answered ${res.status}.${(init.method ?? "GET") === "GET" ? await reason(res) : ""}`);
     return res.status === 204 ? null : res.json();
+}
+async function reason(res) {
+    const err = await res.json().catch(() => null);
+    const message = typeof err?.message === "string" && ("error" in err || "statusCode" in err) ? err.message : "";
+    return message ? ` ${message.slice(0, 300)}` : "";
 }
 const dokploy = (path, init = {}) => call(`${DOKPLOY_URL.replace(/\/+$/, "")}/api/${path}`, {
     ...init, headers: { "x-api-key": DOKPLOY_TOKEN, "content-type": "application/json" },
