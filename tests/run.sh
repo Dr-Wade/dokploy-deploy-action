@@ -236,6 +236,52 @@ check "vault: compose, root folder" 0 $?
 if [ "$(saved .composeId)" = "cmp-1" ] && [ "$(saved .env | head -1)" = 'A_KEY=${{vault.infisical-prod.A_KEY}}' ] \
   && [ "$(saved 'has("buildArgs")')" = "false" ]; then echo "PASS  vault: compose body"; pass=$((pass+1)); else echo "FAIL  vault: compose body"; fail=$((fail+1)); fi
 
+scenario <<P
+json:{"value":"gh-jwt"}
+$LOGIN
+$LIST
+json:{"env":""}
+json:{}
+P
+vault INFISICAL_IDENTITY_ID=ident-1 INFISICAL_CLIENT_ID= INFISICAL_CLIENT_SECRET= \
+  ACTIONS_ID_TOKEN_REQUEST_URL='https://gh.test/token?api-version=2.0' ACTIONS_ID_TOKEN_REQUEST_TOKEN=rt \
+  INFISICAL_OIDC_AUDIENCE=https://github.com/acme
+check "vault: OIDC login with the job's GitHub token" 0 $? "env_keys=3"
+if [ "$(sed -n 1p "$CURL_CALLS")" = 'https://gh.test/token?api-version=2.0&audience=https%3A%2F%2Fgithub.com%2Facme' ] \
+  && [ "$(sed -n 2p "$CURL_CALLS")" = 'https://infisical.test/api/v1/auth/oidc-auth/login' ] \
+  && [ "$(jq -c . "$WORK/body.2")" = '{"identityId":"ident-1","jwt":"gh-jwt"}' ] && [ "$(jq -r .applicationId "$WORK/body.5")" = "app-1" ]; then
+  echo "PASS  vault: OIDC token asked with the audience, then sent to Infisical"; pass=$((pass+1)); else echo "FAIL  vault: OIDC calls"; fail=$((fail+1)); fi
+
+scenario <<P
+json:{"value":"gh-jwt"}
+$LOGIN
+$LIST
+json:{"env":""}
+json:{}
+P
+vault INFISICAL_IDENTITY_ID=ident-1 ACTIONS_ID_TOKEN_REQUEST_URL='https://gh.test/token?api-version=2.0' ACTIONS_ID_TOKEN_REQUEST_TOKEN=rt
+check "vault: the identity id wins over a client id/secret" 0 $?
+if [ "$(sed -n 1p "$CURL_CALLS")" = 'https://gh.test/token?api-version=2.0' ] && ! grep -q universal-auth "$CURL_CALLS"; then
+  echo "PASS  vault: GitHub's default audience, no universal-auth login"; pass=$((pass+1)); else echo "FAIL  vault: OIDC precedence"; fail=$((fail+1)); fi
+
+scenario <<'P'
+P
+vault INFISICAL_IDENTITY_ID=ident-1 ACTIONS_ID_TOKEN_REQUEST_URL= ACTIONS_ID_TOKEN_REQUEST_TOKEN=
+check "vault: OIDC without id-token: write fails before any call" 1 $?
+if [ ! -s "$CURL_CALLS" ]; then echo "PASS  vault: no call without a GitHub token"; pass=$((pass+1)); else echo "FAIL  vault: called without a token"; fail=$((fail+1)); fi
+
+scenario <<P
+json:{"value":"gh-jwt"}
+exit:22
+P
+vault INFISICAL_IDENTITY_ID=ident-1 ACTIONS_ID_TOKEN_REQUEST_URL='https://gh.test/token?x=1' ACTIONS_ID_TOKEN_REQUEST_TOKEN=rt
+check "vault: Infisical refusing the OIDC token fails" 1 $?
+
+scenario <<'P'
+P
+vault INFISICAL_CLIENT_ID= INFISICAL_CLIENT_SECRET=
+check "vault: neither an identity id nor a client id/secret fails" 1 $?
+
 # ── health.sh ─────────────────────────────────────────────────────────────────
 
 scenario <<'P'

@@ -53,8 +53,16 @@ inputs:
     description: "Infisical base URL. Set it (with the other infisical_* inputs and vault_provider) to write the env as vault references before deploying"
     required: false
     default: ""
+  infisical_identity_id:
+    description: "Machine identity to log in as with the job's GitHub OIDC token (needs `permissions: id-token: write`). Use instead of infisical_client_id/secret"
+    required: false
+    default: ""
+  infisical_oidc_audience:
+    description: "Audience of that OIDC token; empty = GitHub's default, the repository owner's URL"
+    required: false
+    default: ""
   infisical_client_id:
-    description: "Universal-auth machine identity that can read the folder"
+    description: "Universal-auth machine identity that can read the folder (instead of infisical_identity_id)"
     required: false
     default: ""
   infisical_client_secret:
@@ -149,6 +157,8 @@ runs:
         RESOURCE_TYPE: ${{ inputs.type }}
         RESOURCE_ID: ${{ steps.resolve.outputs.id }}
         INFISICAL_URL: ${{ inputs.infisical_url }}
+        INFISICAL_IDENTITY_ID: ${{ inputs.infisical_identity_id }}
+        INFISICAL_OIDC_AUDIENCE: ${{ inputs.infisical_oidc_audience }}
         INFISICAL_CLIENT_ID: ${{ inputs.infisical_client_id }}
         INFISICAL_CLIENT_SECRET: ${{ inputs.infisical_client_secret }}
         INFISICAL_PROJECT_ID: ${{ inputs.infisical_project_id }}

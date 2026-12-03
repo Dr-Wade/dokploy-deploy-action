@@ -58,20 +58,39 @@ before every deploy: one reference per secret in the folder, its imports include
 in Infisical reaches the app on its next deploy; nobody types env into Dokploy again.
 
 ```yaml
-- uses: Dr-Wade/dokploy-deploy-action@<sha>
-  with:
-    dokploy_url: ${{ vars.DOKPLOY_URL }}
-    api_key: ${{ secrets.DOKPLOY_TOKEN }}
-    application_id: ${{ vars.DOKPLOY_API_APP_ID }}
-    wait_for_deployment: "true"
-    infisical_url: https://infisical.example.com
-    infisical_client_id: ${{ secrets.INFISICAL_CLIENT_ID }}
-    infisical_client_secret: ${{ secrets.INFISICAL_CLIENT_SECRET }}
-    infisical_project_id: 0f1e…
-    infisical_environment: production
-    infisical_path: /my-app/api
-    vault_provider: infisical-production   # the Dokploy provider for that project + environment
+permissions:
+  id-token: write   # the OIDC login below
+  contents: read
+steps:
+  # The job's own secrets (here DOKPLOY_TOKEN) come from Infisical too, so GitHub stores none.
+  - uses: Infisical/secrets-action@<sha> # v1.0.18
+    with:
+      method: oidc
+      identity-id: ${{ vars.INFISICAL_IDENTITY_ID }}
+      domain: https://infisical.example.com
+      project-id: 0f1e…
+      env-slug: ci
+  - uses: Dr-Wade/dokploy-deploy-action@<sha>
+    with:
+      dokploy_url: ${{ vars.DOKPLOY_URL }}
+      api_key: ${{ env.DOKPLOY_TOKEN }}
+      application_id: ${{ vars.DOKPLOY_API_APP_ID }}
+      wait_for_deployment: "true"
+      infisical_url: https://infisical.example.com
+      infisical_identity_id: ${{ vars.INFISICAL_IDENTITY_ID }}
+      infisical_project_id: 0f1e…
+      infisical_environment: production
+      infisical_path: /my-app/api
+      vault_provider: infisical-production   # the Dokploy provider for that project + environment
 ```
+
+- **Log in with OIDC, not a stored secret.** With `infisical_identity_id`, the job's GitHub OIDC
+  token is the credential: give the identity an OIDC auth method (discovery URL
+  `https://token.actions.githubusercontent.com`, audience `https://github.com/<owner>`) and bound
+  claims naming the owner and the branches that deploy, e.g. `repository_owner: <owner>`,
+  `ref: refs/heads/main`. A workflow on any other branch can't log in. The job needs
+  `permissions: id-token: write`. `infisical_client_id` / `infisical_client_secret` (universal
+  auth) still work.
 
 - **No value passes through the job.** Infisical is asked for names only
   (`viewSecretValue=false`); Dokploy fetches the values at deploy time and fails the deployment
@@ -132,7 +151,9 @@ waits until the app answers, and with `expected_commit` until it reports that co
 | `check_interval` | | `5` | Seconds between status polls |
 | `deployment_timeout` | | `600` | Max seconds to wait for completion |
 | `infisical_url` | | `""` | Infisical base URL; set it to write the env from Infisical before deploying |
-| `infisical_client_id` / `infisical_client_secret` | with `infisical_url` | `""` | Universal-auth machine identity that can read the folder |
+| `infisical_identity_id` | this, or the client id/secret | `""` | Machine identity to log in as with the job's GitHub OIDC token (`permissions: id-token: write`) |
+| `infisical_oidc_audience` | | `""` | Audience of that token; empty = GitHub's default, `https://github.com/<owner>` |
+| `infisical_client_id` / `infisical_client_secret` | without `infisical_identity_id` | `""` | Universal-auth machine identity that can read the folder |
 | `infisical_project_id` | with `infisical_url` | `""` | Infisical project id |
 | `infisical_environment` | with `infisical_url` | `""` | Environment slug, e.g. `production` |
 | `infisical_path` | | `/` | Folder whose secrets (imports included) become the env |
