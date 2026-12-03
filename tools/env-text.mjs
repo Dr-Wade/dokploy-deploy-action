@@ -34,7 +34,7 @@ const REFERENCE = /^\$\{\{\s*([a-z]+)\./;
  *          assignment replaced by its vault reference (every other byte as it was)
  */
 export function planMove(env, existing, { provider, folder, overwrite = false }) {
-    const plan = { create: [], update: [], same: [], conflict: [], references: [], duplicates: [], unusable: [], expands: [] };
+    const plan = { create: [], update: [], same: [], conflict: [], references: [], duplicates: [], unusable: [], expands: [], backticks: [] };
     const seen = new Map();
     for (const e of env.entries) seen.set(e.name, (seen.get(e.name) ?? 0) + 1);
     plan.duplicates = [...seen].filter(([, n]) => n > 1).map(([k]) => k).sort();
@@ -44,6 +44,8 @@ export function planMove(env, existing, { provider, folder, overwrite = false })
         if (plan.duplicates.includes(e.name)) continue;
         if (REFERENCE.test(e.value)) { plan.references.push(`${e.name} (${e.value.match(REFERENCE)[1]})`); continue; }
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name)) { plan.unusable.push(e.name); continue; }
+        // The reference is written in backticks (below), so a value holding one can't come through.
+        if (e.value.includes("`")) { plan.backticks.push(e.name); continue; }
         // Infisical reads ${X} in a value as a reference to another secret when it expands them.
         if (/\$\{[^{]/.test(e.value)) plan.expands.push(e.name);
         if (existing.has(e.name)) {
@@ -55,11 +57,13 @@ export function planMove(env, existing, { provider, folder, overwrite = false })
         }
         moved.push(e);
     }
-    // Replace from the end so the earlier offsets stay right.
+    // Replace from the end so the earlier offsets stay right. In backticks: Dokploy pastes the
+    // resolved value into this text before dotenv parses it, and only backticks keep a multi-line
+    // value, a `#` or surrounding spaces intact without rewriting a literal \n.
     let next = env.text;
     const ref = (k) => (folder === "/" ? k : `${folder}:${k}`);
     for (const e of [...moved].sort((a, b) => b.start - a.start)) {
-        next = next.slice(0, e.start) + `${e.name}=\${{vault.${provider}.${ref(e.name)}}}` + next.slice(e.end);
+        next = next.slice(0, e.start) + `${e.name}=\`\${{vault.${provider}.${ref(e.name)}}}\`` + next.slice(e.end);
     }
     plan.env = next;
     plan.moved = moved.map((e) => e.name);

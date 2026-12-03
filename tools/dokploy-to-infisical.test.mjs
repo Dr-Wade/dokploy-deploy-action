@@ -56,7 +56,7 @@ test("moves values, then references them; build settings kept; backup is mode 60
         const r = await cli(f.url, [], home);
         assert.equal(r.code, 0, r.out);
         assert.deepEqual(f.state.store, { DB_URL: "postgres://secret-db", TOKEN: "s3cr3t-token" });
-        assert.equal(f.state.saved.env, "# keep\nDB_URL=${{vault.inf-prod./app/api:DB_URL}}\nTOKEN=${{vault.inf-prod./app/api:TOKEN}}\n");
+        assert.equal(f.state.saved.env, "# keep\nDB_URL=`${{vault.inf-prod./app/api:DB_URL}}`\nTOKEN=`${{vault.inf-prod./app/api:TOKEN}}`\n");
         assert.equal(f.state.saved.buildArgs, "B=1");
         assert.equal(f.state.saved.createEnvFile, false);
         assert.ok(!/secret-db|s3cr3t/.test(r.out), "no value in the output");

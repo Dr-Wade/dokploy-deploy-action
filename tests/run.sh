@@ -152,9 +152,9 @@ vault () { # extra env as arguments
 }
 LOGIN='json:{"accessToken":"t0k"}'
 LIST='json:{"secrets":[{"secretKey":"B_KEY"},{"secretKey":"A_KEY"}],"imports":[{"secretPath":"/app/_shared","secrets":[{"secretKey":"SHARED"},{"secretKey":"A_KEY"}]}]}'
-REFS='A_KEY=${{vault.infisical-prod./app/api:A_KEY}}
-B_KEY=${{vault.infisical-prod./app/api:B_KEY}}
-SHARED=${{vault.infisical-prod./app/api:SHARED}}'
+REFS='A_KEY=`${{vault.infisical-prod./app/api:A_KEY}}`
+B_KEY=`${{vault.infisical-prod./app/api:B_KEY}}`
+SHARED=`${{vault.infisical-prod./app/api:SHARED}}`'
 
 scenario <<P
 $LOGIN
@@ -233,7 +233,7 @@ json:{}
 P
 vault RESOURCE_TYPE=compose RESOURCE_ID=cmp-1 INFISICAL_PATH=/
 check "vault: compose, root folder" 0 $?
-if [ "$(saved .composeId)" = "cmp-1" ] && [ "$(saved .env | head -1)" = 'A_KEY=${{vault.infisical-prod.A_KEY}}' ] \
+if [ "$(saved .composeId)" = "cmp-1" ] && [ "$(saved .env | head -1)" = 'A_KEY=`${{vault.infisical-prod.A_KEY}}`' ] \
   && [ "$(saved 'has("buildArgs")')" = "false" ]; then echo "PASS  vault: compose body"; pass=$((pass+1)); else echo "FAIL  vault: compose body"; fail=$((fail+1)); fi
 
 scenario <<P
@@ -281,6 +281,16 @@ scenario <<'P'
 P
 vault INFISICAL_CLIENT_ID= INFISICAL_CLIENT_SECRET=
 check "vault: neither an identity id nor a client id/secret fails" 1 $?
+
+scenario <<P
+$LOGIN
+$LIST
+json:{"env":"A_KEY=\${{vault.infisical-prod./app/api:A_KEY}}","buildArgs":null,"buildSecrets":null}
+json:{}
+P
+vault
+check "vault: unquoted references from before are references, rewritten in backticks" 0 $? "env_keys=3"
+if wrote && [ "$(saved .env)" = "$REFS" ]; then echo "PASS  vault: quoted rewrite"; pass=$((pass+1)); else echo "FAIL  vault: quoted rewrite"; fail=$((fail+1)); fi
 
 # ── health.sh ─────────────────────────────────────────────────────────────────
 

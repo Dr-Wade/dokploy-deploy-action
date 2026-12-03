@@ -99,6 +99,11 @@ steps:
   Dokploy, a `${{project.X}}`) fails the step and nothing is written. Move those values into
   Infisical, then run once with `replace_literals: "true"`.
 - **An empty folder fails** instead of emptying the env: a mistyped path never wipes an app.
+- **References are written in backticks**, ``KEY=`${{vault.…}}` ``. Dokploy pastes each resolved
+  value into the env text before parsing it with dotenv, so an unquoted reference keeps only the
+  first line of a multi-line value (a PEM key) and cuts a value at `#`. Inside backticks dotenv
+  takes it verbatim. A value that itself holds a backtick can't pass; the migration tool refuses
+  those.
 - **`dry_run: "true"`** prints the names it would add and remove, and deploys nothing.
 - The app's build args, build secrets and env-file setting are written back unchanged.
 - Needs a Dokploy version that resolves secrets reached through Infisical imports (Dokploy PR

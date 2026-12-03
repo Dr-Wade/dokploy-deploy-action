@@ -94,6 +94,7 @@ const problems = [];
 if (plan.conflict.length) problems.push(`in Infisical ${where} with a different value (--overwrite to replace): ${plan.conflict.join(", ")}`);
 if (plan.duplicates.length) problems.push(`set twice in Dokploy's env: ${plan.duplicates.join(", ")}`);
 if (plan.unusable.length) problems.push(`not usable as variable names: ${plan.unusable.join(", ")}`);
+if (plan.backticks.length) problems.push(`values holding a backtick, which can't pass through a reference intact: ${plan.backticks.join(", ")}`);
 if (problems.length) fail(`Refusing, nothing written:\n  ${problems.join("\n  ")}`);
 if (!plan.moved.length) { console.log("Nothing to move."); process.exit(0); }
 if (o["dry-run"]) { console.log(`Dry run: would move ${plan.moved.length} values into ${where} and reference them.`); process.exit(0); }
