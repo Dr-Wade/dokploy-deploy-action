@@ -98,7 +98,7 @@ inputs:
     required: false
     default: ""
   expected_commit:
-    description: "Commit the app must report on health_url, e.g. ${{ github.sha }}; empty = 2xx is enough"
+    description: "Commit the app must report on health_url, e.g. the workflow's github.sha; empty = 2xx is enough"
     required: false
     default: ""
   health_timeout:

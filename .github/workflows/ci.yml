@@ -16,6 +16,30 @@ jobs:
       - name: Migration tool (fake Dokploy + Infisical)
         run: node --test "tools/*.test.mjs"
 
+  metadata:
+    name: action.yml loads
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # GitHub evaluates `${{ }}` everywhere in an action's metadata, descriptions included, and
+      # refuses to load the action when one names a context it has no access to there (`github`).
+      # v1.2.0 and v1.3.0 failed at «Set up job» in every caller for a description's example.
+      - name: No expression outside runs and output values
+        run: |
+          if awk '/^runs:/{exit} /^outputs:/{o=1} /^inputs:/{o=0} !o && /\$\{\{/ {print FILENAME":"NR": "$0; bad=1} END{exit !bad}' action.yml; then
+            echo "::error::An expression in action.yml's inputs or name/description stops the action from loading."
+            exit 1
+          fi
+      # The real proof: the runner loads the action, or this job fails at «Set up job». With no
+      # URL the dry run stops at its own input check, after loading; that failure is expected.
+      - name: The runner loads it
+        continue-on-error: true
+        uses: ./
+        with:
+          dokploy_url: ""
+          api_key: ""
+          dry_run: "true"
+
   shellcheck:
     name: ShellCheck
     runs-on: ubuntu-latest
