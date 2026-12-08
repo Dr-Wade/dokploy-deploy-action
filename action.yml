@@ -85,6 +85,14 @@ inputs:
     description: "Name of the Dokploy secrets provider that reads that Infisical project and environment"
     required: false
     default: ""
+  required_env:
+    description: "Names the app cannot start without (commas, spaces or newlines). With infisical_url, the step fails before writing or deploying when the folder lacks one"
+    required: false
+    default: ""
+  required_env_file:
+    description: "A file in the repo listing such names, one per line or as a JSON array of strings"
+    required: false
+    default: ""
   replace_literals:
     description: "Overwrite env lines that aren't vault references (values typed into Dokploy). Refused otherwise (`true`/`false`)"
     required: false
@@ -119,6 +127,9 @@ outputs:
   env_removed:
     description: "Env names the vault step removed (comma-separated)"
     value: ${{ steps.env.outputs.env_removed }}
+  env_missing:
+    description: "Required names the Infisical folder lacks (comma-separated); the step fails when any"
+    value: ${{ steps.env.outputs.env_missing }}
   health:
     description: "ok | timeout when health_url is set"
     value: ${{ steps.health.outputs.health }}
@@ -166,6 +177,8 @@ runs:
         INFISICAL_PATH: ${{ inputs.infisical_path }}
         VAULT_PROVIDER: ${{ inputs.vault_provider }}
         REPLACE_LITERALS: ${{ inputs.replace_literals }}
+        REQUIRED_ENV: ${{ inputs.required_env }}
+        REQUIRED_ENV_FILE: ${{ inputs.required_env_file }}
         DRY_RUN: ${{ inputs.dry_run }}
       run: "$GITHUB_ACTION_PATH/scripts/vault-env.sh"
 

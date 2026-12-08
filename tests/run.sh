@@ -292,6 +292,60 @@ vault
 check "vault: unquoted references from before are references, rewritten in backticks" 0 $? "env_keys=3"
 if wrote && [ "$(saved .env)" = "$REFS" ]; then echo "PASS  vault: quoted rewrite"; pass=$((pass+1)); else echo "FAIL  vault: quoted rewrite"; fail=$((fail+1)); fi
 
+# required_env: names the app cannot start without.
+scenario <<P
+$LOGIN
+$LIST
+json:{"env":""}
+json:{}
+P
+vault REQUIRED_ENV="A_KEY, SHARED"
+check "vault: required names all present (one in an import), the env is written" 0 $? "env_missing="
+if wrote; then echo "PASS  vault: wrote with every required name present"; pass=$((pass+1)); else echo "FAIL  vault: did not write"; fail=$((fail+1)); fi
+
+scenario <<P
+$LOGIN
+$LIST
+P
+vault REQUIRED_ENV=$'A_KEY\nD_KEY C_KEY # the boot check'"'"'s'
+check "vault: a required name the folder lacks fails before Dokploy is touched" 1 $? "env_missing=C_KEY,D_KEY"
+if [ "$(wc -l < "$CURL_CALLS")" -eq 2 ]; then echo "PASS  vault: only Infisical was called"; pass=$((pass+1)); else echo "FAIL  vault: called Dokploy with names missing"; fail=$((fail+1)); fi
+
+printf '# what the API refuses to boot without\nA_KEY\n\nB_KEY  # its own\nSHARED\n' > "$WORK/required.txt"
+scenario <<P
+$LOGIN
+$LIST
+json:{"env":""}
+json:{}
+P
+vault REQUIRED_ENV_FILE="$WORK/required.txt"
+check "vault: a required file, one name per line, with comments and blanks" 0 $?
+
+printf '["A_KEY","CORS_ORIGINS"]' > "$WORK/required.json"
+scenario <<P
+$LOGIN
+$LIST
+P
+vault REQUIRED_ENV_FILE="$WORK/required.json"
+check "vault: a required file as a JSON array" 1 $? "env_missing=CORS_ORIGINS"
+
+printf '{"A_KEY":true}' > "$WORK/required-object.json"
+scenario <<P
+P
+vault REQUIRED_ENV_FILE="$WORK/required-object.json"
+check "vault: a required file that is JSON but not an array of names fails" 1 $?
+
+scenario <<P
+P
+vault REQUIRED_ENV_FILE="$WORK/no-such-file"
+check "vault: a required file that does not exist fails before any call" 1 $?
+if [ ! -s "$CURL_CALLS" ]; then echo "PASS  vault: no call for a missing required file"; pass=$((pass+1)); else echo "FAIL  vault: called with no required file"; fail=$((fail+1)); fi
+
+scenario <<P
+P
+vault REQUIRED_ENV="A_KEY not-a-name"
+check "vault: a required entry that is not a name fails before any call" 1 $?
+
 # ── health.sh ─────────────────────────────────────────────────────────────────
 
 scenario <<'P'

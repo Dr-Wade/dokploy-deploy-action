@@ -109,6 +109,24 @@ steps:
 - Needs a Dokploy version that resolves secrets reached through Infisical imports (Dokploy PR
   #5414) if the folder imports another.
 
+### Names the app can't start without
+
+An app that checks its environment at boot refuses to start when a required variable is
+missing, and Swarm keeps the old container serving: without a check, the deploy looks fine
+and only `health_url` times out. List those names and the Infisical step checks them against
+the folder (imports included) first, and fails before writing anything or deploying:
+
+```yaml
+    required_env: DATABASE_URL, JWT_SECRET, CORS_ORIGINS
+    # or a file in the repo: one name per line (`#` comments), or a JSON array of strings
+    required_env_file: .github/env-required/api.json
+```
+
+The error names each missing variable, and `env_missing` lists them. It compares names only, as
+the rest of the step does: a required secret that exists but is blank or invalid passes the check
+and shows as the app's own boot error. A list that can't be read (a missing file, an entry that
+isn't a name) fails the step rather than skip the check.
+
 ### Moving an app's typed-in env into Infisical
 
 The Infisical step refuses an env that still holds values typed into Dokploy. To move them, run
@@ -163,6 +181,8 @@ waits until the app answers, and with `expected_commit` until it reports that co
 | `infisical_environment` | with `infisical_url` | `""` | Environment slug, e.g. `production` |
 | `infisical_path` | | `/` | Folder whose secrets (imports included) become the env |
 | `vault_provider` | with `infisical_url` | `""` | Name of the Dokploy secrets provider for that project and environment |
+| `required_env` | | `""` | Names the app can't start without (commas, spaces or newlines); the Infisical step fails before writing or deploying when the folder lacks one |
+| `required_env_file` | | `""` | A file in the repo with such names: one per line, or a JSON array of strings |
 | `replace_literals` | | `false` | Overwrite env lines that aren't vault references |
 | `dry_run` | | `false` | Report env changes, deploy nothing |
 | `health_url` | | `""` | Poll after the deployment until it answers 2xx |
@@ -176,6 +196,7 @@ waits until the app answers, and with `expected_commit` until it reports that co
 | `attempts` | How many trigger attempts were needed |
 | `deployment_status` | `done` \| `error` \| `timeout` when waiting (empty otherwise) |
 | `env_added` / `env_removed` | Names the Infisical step added / removed, comma-separated |
+| `env_missing` | Required names the Infisical folder lacks, comma-separated (the step then fails) |
 | `health` | `ok` \| `timeout` when `health_url` is set |
 
 ## Behavior details
