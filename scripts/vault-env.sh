@@ -36,11 +36,23 @@
 #   INFISICAL_ENVIRONMENT    environment slug, e.g. production
 #   INFISICAL_PATH           folder, e.g. /my-app or /my-app/api      (default /)
 #   VAULT_PROVIDER           the Dokploy secrets provider's name
+#   REQUIRED_ENV             names the app cannot start without, separated by commas,
+#                            spaces or newlines; a `#` starts a comment   (default none)
+#   REQUIRED_ENV_FILE        a file of such names, one per line or as a JSON array
+#                            of strings, relative to the working directory
 #   REPLACE_LITERALS         "true" to overwrite non-reference lines  (default false)
 #   DRY_RUN                  "true" to report without writing         (default false)
 #
-# Writes `env_added`, `env_removed` (comma-separated names) and `env_keys`
-# (count) to $GITHUB_OUTPUT when set.
+# The required names are checked against the folder (imports included) before
+# anything is written: a name the app needs but Infisical lacks fails the step,
+# so the deploy never starts an app that would refuse to boot and leave the old
+# one serving behind a health timeout. Only names are compared: a required
+# secret that exists but is blank or invalid still gets through, and shows as
+# the app's own boot error.
+#
+# Writes `env_added`, `env_removed` (comma-separated names), `env_keys`
+# (count) and `env_missing` (required names the folder lacks) to $GITHUB_OUTPUT
+# when set.
 set -euo pipefail
 
 : "${DOKPLOY_URL:?DOKPLOY_URL is required}"
@@ -57,6 +69,8 @@ fi
 : "${VAULT_PROVIDER:?VAULT_PROVIDER is required}"
 INFISICAL_PATH="${INFISICAL_PATH:-/}"
 REPLACE_LITERALS="${REPLACE_LITERALS:-false}"
+REQUIRED_ENV="${REQUIRED_ENV:-}"
+REQUIRED_ENV_FILE="${REQUIRED_ENV_FILE:-}"
 DRY_RUN="${DRY_RUN:-false}"
 
 case "$RESOURCE_TYPE" in
@@ -71,6 +85,29 @@ folder="${folder%/}"
 [ -n "$folder" ] || folder="/"
 
 emit () { [ -n "${GITHUB_OUTPUT:-}" ] && echo "$1=$2" >> "$GITHUB_OUTPUT"; return 0; }
+
+# ── The names the app requires, before any call ──────────────────────────────
+# From the input and the file together. A list that cannot be read is an error,
+# never "nothing required": the check must not pass by not running.
+required_raw="$REQUIRED_ENV"
+if [ -n "$REQUIRED_ENV_FILE" ]; then
+  [ -f "$REQUIRED_ENV_FILE" ] || { echo "::error::required_env_file $REQUIRED_ENV_FILE does not exist"; exit 1; }
+  if [ "$(tr -d '[:space:]' < "$REQUIRED_ENV_FILE" | head -c 1)" = "[" ]; then
+    from_file=$(jq -r 'if type == "array" and all(type == "string") then .[] else error("not an array of strings") end' \
+      "$REQUIRED_ENV_FILE" 2>/dev/null) || { echo "::error::required_env_file $REQUIRED_ENV_FILE is not a JSON array of names"; exit 1; }
+  else
+    from_file=$(cat "$REQUIRED_ENV_FILE")
+  fi
+  required_raw="$required_raw"$'\n'"$from_file"
+fi
+# Comments go first (per line), then every comma, space or tab becomes a line break.
+# shellcheck disable=SC2001 # a per-line edit of a multi-line list, not one string
+required=$(sed 's/#.*//' <<<"$required_raw" | tr ',[:blank:]' '\n' | sed '/^$/d' | LC_ALL=C sort -u)
+bad_required=$(grep -Ev '^[A-Za-z_][A-Za-z0-9_]*$' <<<"$required" || true)
+if [ -n "$bad_required" ]; then
+  echo "::error::Not environment variable names in required_env: $(paste -sd, <<<"$bad_required")"
+  exit 1
+fi
 
 # curl that fails on HTTP errors without printing the body (it may hold values).
 fetch () { curl -sf --connect-timeout 15 --max-time 60 "$@"; }
@@ -129,6 +166,16 @@ if [ -z "$names" ]; then
   # An empty env would be written for a mistyped path; never do that silently.
   echo "::error::$INFISICAL_ENVIRONMENT:$folder holds no secrets. A wrong path or environment? Nothing was written."
   exit 1
+fi
+
+if [ -n "$required" ]; then
+  missing=$(LC_ALL=C comm -23 <(echo "$required") <(LC_ALL=C sort -u <<<"$names") | paste -sd, -)
+  emit env_missing "$missing"
+  if [ -n "$missing" ]; then
+    echo "::error::The app requires $missing, which $INFISICAL_ENVIRONMENT:$folder does not hold (imports included). Add them in Infisical, or take them off the required list. Nothing was written or deployed."
+    exit 1
+  fi
+  echo "All $(grep -c . <<<"$required") required names are in $INFISICAL_ENVIRONMENT:$folder."
 fi
 
 if [ "$folder" = "/" ]; then ref_of () { printf '%s' "$1"; }; else ref_of () { printf '%s:%s' "$folder" "$1"; }; fi
