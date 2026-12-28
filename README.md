@@ -199,6 +199,55 @@ waits until the app answers, and with `expected_commit` until it reports that co
 | `env_missing` | Required names the Infisical folder lacks, comma-separated (the step then fails) |
 | `health` | `ok` \| `timeout` when `health_url` is set |
 
+## Release versions (`version/`)
+
+A sub-action for the release workflow on your production branch: it works out the release's next
+`vX.Y.Z`, and after the deploy tags the commit and publishes a GitHub Release.
+
+```yaml
+jobs:
+  version:                      # first: the version the images can be tagged with
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions: { contents: read, pull-requests: read }
+    outputs: { tag: ${{ steps.v.outputs.tag }} }
+    steps:
+      - id: v
+        uses: Dr-Wade/dokploy-deploy-action/version@v1.5.0
+  # … the deploy jobs …
+  release:                      # last: only once every production deploy succeeded
+    needs: [deploy]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions: { contents: write, pull-requests: read }
+    steps:
+      - uses: Dr-Wade/dokploy-deploy-action/version@v1.5.0
+        with: { mode: publish }
+```
+
+How the version is chosen, from the PR the commit merged (a release PR, or a hotfix):
+
+1. The commit already carries a `vX.Y.Z` tag: that one. A re-run tags nothing twice.
+2. A `release:major`, `release:minor` or `release:patch` label on that PR: that bump.
+3. A `vX.Y.Z` in its title that is one of the three versions after the last tag.
+4. A `(major)`, `(minor)` or `(patch)` in its title.
+5. Otherwise a patch.
+
+Before `v1.0.0` a major bump counts as a minor; going to `v1.0.0` is a person writing it into the
+title. A repo needs one tag by hand to start from (`v1.0.0` on what production runs, or `v0.1.0`
+before it is live). `plan` never fails, so a release never waits on its version: with no tag, or
+GitHub unreachable, it warns and leaves `tag` empty. `publish` fails when it cannot tag, and never
+moves an existing tag. A release PR written by Atlas becomes the release notes; anything else gets
+GitHub's generated notes since the previous tag.
+
+| Input | Default | |
+|---|---|---|
+| `mode` | `plan` | `plan` or `publish` |
+| `token` | the job's `GITHUB_TOKEN` | needs contents write for `publish` and pull-requests read |
+| `sha` | the workflow's commit | the commit to version |
+
+Outputs: `tag` (`v1.4.0`), `version` (`1.4.0`), `previous`, `bump`, `release_url` (publish).
+
 ## Behavior details
 
 - **Retried:** connection timeouts/failures, HTTP 5xx, HTTP 429.
