@@ -15,6 +15,8 @@ jobs:
         run: bash tests/run.sh
       - name: Migration tool (fake Dokploy + Infisical)
         run: node --test "tools/*.test.mjs"
+      - name: Release version (fake GitHub)
+        run: node --test "version/*.test.mjs"
 
   metadata:
     name: action.yml loads
@@ -39,6 +41,9 @@ jobs:
           dokploy_url: ""
           api_key: ""
           dry_run: "true"
+      # The version sub-action loads and plans against this repo's own tags; plan never fails.
+      - name: The runner loads version/
+        uses: ./version
 
   shellcheck:
     name: ShellCheck

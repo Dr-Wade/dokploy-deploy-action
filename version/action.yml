@@ -1,0 +1,49 @@
+name: "Release version"
+description: "Work out a production release's next vX.Y.Z from release labels on the merged PR, then tag the commit and publish a GitHub Release"
+author: "Edward Tombre"
+branding:
+  icon: tag
+  color: blue
+
+inputs:
+  mode:
+    description: "`plan` works out the version and never fails; `publish` also tags the commit and publishes the GitHub Release, and fails when it cannot"
+    required: false
+    default: "plan"
+  token:
+    description: "Token with contents write (publish) and pull-requests read. Defaults to the job's GITHUB_TOKEN"
+    required: false
+    default: ""
+  sha:
+    description: "Commit to version. Defaults to the commit the workflow runs for"
+    required: false
+    default: ""
+
+outputs:
+  tag:
+    description: "The release's tag, e.g. v1.4.0; empty when plan could not work it out"
+    value: ${{ steps.version.outputs.tag }}
+  version:
+    description: "The version without its v, e.g. 1.4.0"
+    value: ${{ steps.version.outputs.version }}
+  previous:
+    description: "The tag it follows"
+    value: ${{ steps.version.outputs.previous }}
+  bump:
+    description: "major, minor or patch; empty when the commit was already tagged"
+    value: ${{ steps.version.outputs.bump }}
+  release_url:
+    description: "The GitHub Release (publish only)"
+    value: ${{ steps.version.outputs.release_url }}
+
+runs:
+  using: composite
+  steps:
+    - id: version
+      shell: bash
+      env:
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_TOKEN: ${{ inputs.token || github.token }}
+        INPUT_SHA: ${{ inputs.sha || github.sha }}
+        INPUT_REPOSITORY: ${{ github.repository }}
+      run: node "$GITHUB_ACTION_PATH/version.mjs"
